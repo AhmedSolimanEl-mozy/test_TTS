@@ -1,0 +1,25 @@
+# Virtual Environment
+venv/
+.venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Converted CTranslate2 models (large binary files)
+models/egyptian-whisper-ct2/
+models/cohere-arabic-ct2/
+models/*.bin
+
+# Hugging Face cache
+.cache/
+
+# Temporary audio files
+/tmp/*.wav
+
+# Environment variables
+.env
+
+# OS files
+.DS_Store
