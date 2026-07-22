@@ -114,9 +114,19 @@
     </header>
 
     <div class="container">
-        <div class="status">
-            <span class="status-dot"></span>
-            جاري الاستماع... يمكنك التحدث الآن.
+        <div class="controls" style="display: flex; gap: 10px; margin-bottom: 20px;">
+            <button id="start-btn" style="padding: 10px 20px; background: #27ae60; color: white; border: none; border-radius: 6px; cursor: pointer; font-family: 'Tajawal'; font-size: 16px; font-weight: bold;">بدء التسجيل</button>
+            <button id="stop-btn" style="padding: 10px 20px; background: #e74c3c; color: white; border: none; border-radius: 6px; cursor: pointer; font-family: 'Tajawal'; font-size: 16px; font-weight: bold;" disabled>إيقاف التسجيل</button>
+            <select id="model-select" style="padding: 10px; border-radius: 6px; border: 1px solid #ccc; font-family: 'Tajawal'; font-size: 14px; min-width: 200px;">
+                <option value='{"model":"qwencleo","model_size":""}'>QwenCleo-ASR (1.7B)</option>
+                <option value='{"model":"cohere","model_size":""}'>Cohere Transcribe Arabic</option>
+                <option value='{"model":"faster-whisper","model_size":"large-v3"}'>Whisper (large-v3)</option>
+                <option value='{"model":"faster-whisper","model_size":"large-v3-turbo"}'>Whisper Turbo (large-v3-turbo)</option>
+            </select>
+            <div id="recording-status" style="display: none; align-items: center; font-size: 16px; font-weight: 700; color: #27ae60; margin-right: 15px;">
+                <span class="status-dot"></span>
+                جاري التسجيل... يمكنك التحدث الآن.
+            </div>
         </div>
         
         <div class="transcript-box" id="transcript-box">
@@ -129,32 +139,131 @@
     <script>
         const transcriptBox = document.getElementById('transcript-box');
         const emptyState = document.getElementById('empty-state');
-        
-        // Connect to the SSE endpoint
-        const evtSource = new EventSource("/stream");
+        const startBtn = document.getElementById('start-btn');
+        const stopBtn = document.getElementById('stop-btn');
+        const recordingStatus = document.getElementById('recording-status');
+        const modelSelect = document.getElementById('model-select');
 
-        evtSource.onmessage = function(event) {
-            // Remove empty state if it's the first message
-            if (emptyState) {
-                emptyState.style.display = 'none';
+        let isRecordingSession = false;
+        let globalStream = null;
+
+        modelSelect.addEventListener('change', async (e) => {
+            const val = JSON.parse(e.target.value);
+            
+            startBtn.disabled = true;
+            stopBtn.disabled = true;
+            modelSelect.disabled = true;
+            
+            const originalText = startBtn.textContent;
+            startBtn.textContent = "جاري تحميل النموذج...";
+            startBtn.style.background = "#f39c12";
+
+            try {
+                const response = await fetch('/set_model', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(val)
+                });
+                const data = await response.json();
+                if (data.status !== 'success') {
+                    alert("خطأ: " + data.message);
+                }
+            } catch (err) {
+                console.error("Error switching model:", err);
+                alert("حدث خطأ أثناء الاتصال بالخادم.");
+            } finally {
+                startBtn.disabled = false;
+                modelSelect.disabled = false;
+                startBtn.textContent = originalText;
+                startBtn.style.background = "#27ae60";
             }
+        });
 
-            // Create a new phrase element
-            const newPhrase = document.createElement("div");
-            newPhrase.className = "phrase";
-            newPhrase.textContent = event.data;
+        startBtn.addEventListener('click', async () => {
+            try {
+                globalStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                startBtn.disabled = true;
+                stopBtn.disabled = false;
+                recordingStatus.style.display = 'flex';
+                isRecordingSession = true;
 
-            // Append to the transcript box
-            transcriptBox.appendChild(newPhrase);
+                recordChunk(globalStream);
+            } catch (err) {
+                console.error("Error accessing microphone:", err);
+                alert("تعذر الوصول إلى الميكروفون. يرجى التأكد من منح الصلاحيات في المتصفح.\n\nتفاصيل الخطأ: " + err.message);
+            }
+        });
 
-            // Auto-scroll to bottom
-            transcriptBox.scrollTop = transcriptBox.scrollHeight;
-        };
+        function recordChunk(stream) {
+            if (!isRecordingSession) return;
+            
+            const mediaRecorder = new MediaRecorder(stream);
+            const chunks = [];
 
-        evtSource.onerror = function(err) {
-            console.error("EventSource failed:", err);
-            // Optional: you can update status here if connection drops
-        };
+            mediaRecorder.ondataavailable = e => {
+                if (e.data.size > 0) chunks.push(e.data);
+            };
+
+            mediaRecorder.onstop = async () => {
+                const audioBlob = new Blob(chunks, { type: 'audio/webm' });
+                if (audioBlob.size > 0) {
+                    await sendAudioToServer(audioBlob);
+                }
+                
+                // Start next chunk if still in recording session
+                if (isRecordingSession) {
+                    recordChunk(stream);
+                }
+            };
+
+            mediaRecorder.start();
+            
+            // Stop this chunk after 4 seconds to send it
+            setTimeout(() => {
+                if (mediaRecorder.state === 'recording') {
+                    mediaRecorder.stop();
+                }
+            }, 4000);
+        }
+
+        stopBtn.addEventListener('click', () => {
+            isRecordingSession = false;
+            startBtn.disabled = false;
+            stopBtn.disabled = true;
+            recordingStatus.style.display = 'none';
+            
+            if (globalStream) {
+                globalStream.getTracks().forEach(track => track.stop());
+                globalStream = null;
+            }
+        });
+
+        async function sendAudioToServer(audioBlob) {
+            const formData = new FormData();
+            formData.append('audio', audioBlob, 'chunk.webm');
+
+            try {
+                const response = await fetch('/transcribe_chunk', {
+                    method: 'POST',
+                    body: formData
+                });
+                
+                const data = await response.json();
+                
+                if (data.transcript && data.transcript.trim() !== '') {
+                    if (emptyState) emptyState.style.display = 'none';
+                    
+                    const newPhrase = document.createElement("div");
+                    newPhrase.className = "phrase";
+                    newPhrase.textContent = data.transcript;
+                    
+                    transcriptBox.appendChild(newPhrase);
+                    transcriptBox.scrollTop = transcriptBox.scrollHeight;
+                }
+            } catch (err) {
+                console.error("Error transcribing chunk:", err);
+            }
+        }
     </script>
 </body>
 </html>

@@ -22,6 +22,8 @@ class HFPipelineSTT(BaseSTTModel):
             model=model_id,
             device=device,
             token=token,
+            chunk_length_s=30,
+            trust_remote_code=True,
         )
 
     def transcribe(self, audio_path: str) -> str:

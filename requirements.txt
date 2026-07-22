@@ -2,3 +2,9 @@ faster-whisper
 SpeechRecognition
 pyaudio
 Flask
+python-dotenv
+transformers
+torch
+soundfile
+librosa
+qwencleo-asr
